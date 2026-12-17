@@ -1045,6 +1045,14 @@ impl Workspace {
             .ok();
         })
         .detach();
+        let this = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            this.update(cx, |workspace, cx| {
+                crate::vim::intercept(workspace, &event.keystroke, window, cx);
+            })
+            .ok();
+        })
+        .detach();
 
         // A button pressed from the keyboard holds focus, and in the settings
         // panel one can be gone the next frame -- Reset once there is nothing

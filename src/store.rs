@@ -859,6 +859,7 @@ pub struct StoredSettings {
     pub run_unreadable: Option<bool>,
     #[serde(default)]
     pub verbose_logging: Option<bool>,
+    #[serde(default)]
     pub vim_mode: Option<bool>,
     /// Whether the first-run greeting has played. Absent in a file written
     /// before there was one.

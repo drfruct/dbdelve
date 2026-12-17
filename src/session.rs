@@ -52,8 +52,8 @@ use crate::{
     structure_grid::StructureGrid,
     theme::ConnectionColor,
     ui::row_readout,
-    workspace::SchemaExportDialog,
     vim,
+    workspace::SchemaExportDialog,
 };
 
 /// Asked by a keep-alive ping once it holds its session: whether the session
@@ -3734,6 +3734,8 @@ pub(crate) struct QueryTab {
     pub(crate) vim: vim::Mode,
     /// A Normal-mode command still being typed, if one is.
     pub(crate) vim_pending: Option<vim::Pending>,
+    /// What `j`, `k`, `;` and `,` carry over from the command before.
+    pub(crate) vim_memory: vim::Memory,
     /// The database, and where the engine picks one the schema, this tab was
     /// opened for with New Query Here, or `None` for a tab that runs on the
     /// profile's own session. Kept for good: running the tab puts its
@@ -4448,6 +4450,7 @@ impl QueryTab {
             row_panel_split: cx.new(|_| ResizableState::default()),
             vim: vim::Mode::default(),
             vim_pending: None,
+            vim_memory: vim::Memory::default(),
             binding: None,
         }
     }

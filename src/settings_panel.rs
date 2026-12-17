@@ -113,11 +113,11 @@ enum SettingId {
     RowLimit,
     DefaultSorting,
     DefaultEditMode,
-    VimMode,
     ShowColumnTypes,
     StreetMap,
     QualifyCompletions,
     AliasCompletions,
+    VimMode,
     RunUnreadable,
     CheckForUpdates,
     /// This build's, with a check run now.
@@ -192,16 +192,8 @@ fn setting_rows() -> Vec<SettingRow> {
             &["sort", "order", "server", "client"],
         ),
         row(
-            SettingId::VimMode,
+            SettingId::DefaultEditMode,
             SettingsTab::General,
-            "Editor",
-            "Vim mode",
-            "Enable Vim mode and key bindings.",
-            &["vim", "mode", "editor"],
-        ),
-        row(
-             SettingId::DefaultEditMode,
-             SettingsTab::General,
             "Results",
             "Default edit mode",
             "When a new table tab sends its edits. Classic holds cell edits \
@@ -265,6 +257,15 @@ fn setting_rows() -> Vec<SettingRow> {
             "Completing a table after FROM or JOIN adds a short alias, and \
              after JOIN offers the condition its foreign keys imply.",
             &["autocomplete", "completion", "alias", "join", "foreign key"],
+        ),
+        row(
+            SettingId::VimMode,
+            SettingsTab::General,
+            "Editor",
+            "Vim mode",
+            "The query editor starts in Insert and types as usual; Escape \
+             goes to Normal, where keys move, select and edit as in Vim.",
+            &["vim", "modal", "normal", "insert", "visual", "keys"],
         ),
         row(
             SettingId::RunUnreadable,
@@ -1528,7 +1529,7 @@ mod tests {
                 SettingId::Keybinding("sort_active_column"),
             ]
         );
-        assert_eq!(found("!keyboard").len(), 27);
+        assert_eq!(found("!keyboard").len(), 28);
     }
 
     #[test]

@@ -1517,6 +1517,41 @@ every raw bar as well, from `Session::completions`, the provider it last built,
 which is also where a bar turned raw later takes it from. A new bar starts raw:
 one waiting on a column ignores whatever is typed into it.
 
+## Vim mode
+
+`src/vim.rs` gives a query buffer Vim's modes when Settings turns them on.
+Each tab holds its own mode, not persisted: a buffer starts in Insert and types
+as it always did until `escape`. `vim/grammar.rs` parses keys into commands and
+`vim/motion.rs` works out where motions land, both as pure functions on the
+text; `vim/run.rs` carries them out on the editor.
+
+- **Normal and Visual read keys in the workspace's keystroke interceptor**
+  (`vim::intercept`), never on the buffer's `capture_key_down`. GPUI
+  dispatches a matched binding before any key listener runs, so a listener
+  would see `enter`, `backspace` and `tab` after the editor had already typed
+  or deleted them. Chords with Cmd, Ctrl or Fn pass through to the keymap, as
+  do `escape` and the caret keys; any other key is Vim's or swallowed.
+  `ctrl-r` is Vim's redo, and takes Refresh Rows (`secondary-r`) on Linux and
+  Windows while Normal holds the buffer.
+- **The key, never the character it types.** On a layout that is not ASCII,
+  macOS reports the command layout's key, so Normal reads `i` where Russian
+  types `ш` and nothing like Vim's `langmap` is needed.
+- **`escape` into Normal is an action on the buffer's bubble phase**
+  (`vim::escape`): `show_editor` backs out of whatever is stacked over the tab
+  and the editor closes its completion menu first, each consuming the key.
+- **Motions and operators work on offsets, not on the editor's actions.** A
+  Normal cursor sits on a character where the editor's caret sits between
+  two, so the editor's word motions land one off Vim's; and
+  `dispatch_action` is deferred, so nothing could be read back after it. A
+  motion sets the selection itself, and an operator writes the clipboard and
+  replaces its range in one go. Only undo, redo and paste still dispatch.
+- **Visual keeps its own anchor and head** (`Mode::Visual`). The editor's
+  selection always has its caret at the end and cannot be reversed from
+  outside, so Visual paints the range between the two, both characters in,
+  and its block caret is not drawn.
+- **Undo grouping stops at gpui-component.** Its transactions are private, so
+  `ciw` and the text typed after it are two steps of `u`, not one.
+
 ## Storage and platforms
 
 - **Storage** is decided in `store.rs`: Application Support on macOS,

@@ -2,15 +2,17 @@
 //
 //   count       := {digits}
 //   modifier    := a | i
-//   motion      := [<count>] <motion-keys>
+//   motion      := [<count>] (<motion-keys> | <find-keys> <char>)
 //   text-object := [<count>] <modifier> <text-object-keys>
 //   mode-change := i | v
 //   shorthand   := x | X | D | C | s | S | Y
 //   paste       := [<count>] <paste-keys>
+//   history     := [<count>] (u | <ctrl-r>)
 //   command     := <motion>
 //                | <mode-change>
 //                | [<count>] <shorthand>
 //                | <paste>
+//                | <history>
 //                | [<count>] <operator> <motion>
 //                | [<count>] <operator> <text-object>
 //                | [<count>] <operator> <operator>
@@ -23,14 +25,16 @@
 // so a whole Visual command is  v {<visual-selection>} <operator>
 // https://www.jameswhanlon.com/vim-command-composition.html
 
-use strum::{EnumIter, IntoEnumIterator};
+/// `ctrl-r` as it reaches the parser: its ASCII control character, as a
+/// terminal would send it to Vim.
+pub(super) const CTRL_R: char = '\u{12}';
 
 /// `{digits}`: how many times.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Count(pub(super) u32);
 
 /// What a command does to what it acts on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operator {
     /// `d`
     Delete,
@@ -41,21 +45,18 @@ pub(super) enum Operator {
 }
 
 impl Operator {
-    fn key(self) -> char {
-        match self {
-            Self::Delete => 'd',
-            Self::Yank => 'y',
-            Self::Change => 'c',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|operator| operator.key() == key)
+        match key {
+            'd' => Some(Self::Delete),
+            'y' => Some(Self::Yank),
+            'c' => Some(Self::Change),
+            _ => None,
+        }
     }
 }
 
 /// How much of a text object to take.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Modifier {
     /// `a`: the object and what surrounds it.
     Around,
@@ -64,19 +65,25 @@ pub(super) enum Modifier {
 }
 
 impl Modifier {
-    fn key(self) -> char {
-        match self {
-            Self::Around => 'a',
-            Self::Inner => 'i',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|modifier| modifier.key() == key)
+        match key {
+            'a' => Some(Self::Around),
+            'i' => Some(Self::Inner),
+            _ => None,
+        }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+/// Vim's two kinds of word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Word {
+    /// `w`: letters, digits and `_`, or a run of other non-blanks.
+    Small,
+    /// `W`: any run of non-blanks.
+    Big,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum MotionKeys {
     /// `h`
     Left,
@@ -86,70 +93,98 @@ pub(super) enum MotionKeys {
     Up,
     /// `j`
     Down,
-    /// `w`
-    NextWord,
-    /// `W`
-    NextWORD,
-    /// `b`
-    PreviousWordStart,
-    /// `B`
-    PreviousWORDStart,
-    /// `e`
-    WordEnd,
-    /// `E`
-    WORDEnd,
+    /// `w` and `W`
+    NextWordStart(Word),
+    /// `b` and `B`
+    PreviousWordStart(Word),
+    /// `e` and `E`
+    NextWordEnd(Word),
+    /// `ge` and `gE`
+    PreviousWordEnd(Word),
     /// `0`
     LineStart,
     /// `^`
-    TextStart,
+    FirstNonBlank,
     /// `$`
     LineEnd,
     /// `gg`
     BufferStart,
     /// `G`
     BufferEnd,
-    /// `t{char}`
-    MoveTill(char),
-    /// `T{char}`
-    MoveBackTill(char),
-    /// `f{char}`
-    MoveTo(char),
-    /// `F{char}`
-    MoveBackTo(char),
+    /// `f`, `t`, `F` and `T`, with the character to find.
+    Find(Find),
+    /// `;`
+    RepeatFind,
+    /// `,`
+    RepeatFindReversed,
     /// `%`
     MatchingPair,
 }
 
-impl MotionKeys {
-    /// A `&str` rather than a `char`, since `gg` is two.
-    fn keys(self) -> &'static str {
-        match self {
-            Self::Left => "h",
-            Self::Right => "l",
-            Self::Up => "k",
-            Self::Down => "j",
-            Self::NextWord => "w",
-            Self::NextWORD => "W",
-            Self::PreviousWordStart => "b",
-            Self::PreviousWORDStart => "B",
-            Self::WordEnd => "e",
-            Self::WORDEnd => "E",
-            Self::LineStart => "0",
-            Self::TextStart => "^",
-            Self::LineEnd => "$",
-            Self::BufferStart => "gg",
-            Self::BufferEnd => "G",
-            Self::MoveTill(_) => todo!(),
-            Self::MoveBackTill(_) => todo!(),
-            Self::MoveTo(_) => todo!(),
-            Self::MoveBackTo(_) => todo!(),
-            Self::MatchingPair => todo!(),
+/// Every motion of fixed keys by its keys. A table rather than one key per
+/// variant, since `gg` is two.
+const MOTIONS: [(&str, MotionKeys); 20] = [
+    ("h", MotionKeys::Left),
+    ("l", MotionKeys::Right),
+    ("k", MotionKeys::Up),
+    ("j", MotionKeys::Down),
+    ("w", MotionKeys::NextWordStart(Word::Small)),
+    ("W", MotionKeys::NextWordStart(Word::Big)),
+    ("b", MotionKeys::PreviousWordStart(Word::Small)),
+    ("B", MotionKeys::PreviousWordStart(Word::Big)),
+    ("e", MotionKeys::NextWordEnd(Word::Small)),
+    ("E", MotionKeys::NextWordEnd(Word::Big)),
+    ("ge", MotionKeys::PreviousWordEnd(Word::Small)),
+    ("gE", MotionKeys::PreviousWordEnd(Word::Big)),
+    ("0", MotionKeys::LineStart),
+    ("^", MotionKeys::FirstNonBlank),
+    ("$", MotionKeys::LineEnd),
+    ("gg", MotionKeys::BufferStart),
+    ("G", MotionKeys::BufferEnd),
+    (";", MotionKeys::RepeatFind),
+    (",", MotionKeys::RepeatFindReversed),
+    ("%", MotionKeys::MatchingPair),
+];
+
+/// Which way along the line a find looks, and whether it lands on what it
+/// finds or beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FindKind {
+    /// `f`
+    To,
+    /// `t`
+    Till,
+    /// `F`
+    BackTo,
+    /// `T`
+    BackTill,
+}
+
+impl FindKind {
+    fn from_key(key: char) -> Option<Self> {
+        match key {
+            'f' => Some(Self::To),
+            't' => Some(Self::Till),
+            'F' => Some(Self::BackTo),
+            'T' => Some(Self::BackTill),
+            _ => None,
         }
     }
 }
 
+/// `<find-keys> <char>`
+///
+/// ponytail: the character is the key's, as every key in Normal is, so on a
+/// layout that is not ASCII `f` finds the letter the command layout has
+/// there; finding the typed one needs the keystroke's character kept apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Find {
+    pub(super) kind: FindKind,
+    pub(super) target: char,
+}
+
 /// Which mode Normal leaves for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModeChange {
     /// `i`
     Insert,
@@ -158,20 +193,17 @@ pub(super) enum ModeChange {
 }
 
 impl ModeChange {
-    fn key(self) -> char {
-        match self {
-            Self::Insert => 'i',
-            Self::Visual => 'v',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|change| change.key() == key)
+        match key {
+            'i' => Some(Self::Insert),
+            'v' => Some(Self::Visual),
+            _ => None,
+        }
     }
 }
 
 /// One key standing for an operator and its target.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shorthand {
     /// `x`: `dl`
     DeleteRight,
@@ -190,20 +222,17 @@ enum Shorthand {
 }
 
 impl Shorthand {
-    fn key(self) -> char {
-        match self {
-            Self::DeleteRight => 'x',
-            Self::DeleteLeft => 'X',
-            Self::DeleteToLineEnd => 'D',
-            Self::ChangeToLineEnd => 'C',
-            Self::ChangeRight => 's',
-            Self::ChangeLine => 'S',
-            Self::YankToLineEnd => 'Y',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|shorthand| shorthand.key() == key)
+        match key {
+            'x' => Some(Self::DeleteRight),
+            'X' => Some(Self::DeleteLeft),
+            'D' => Some(Self::DeleteToLineEnd),
+            'C' => Some(Self::ChangeToLineEnd),
+            's' => Some(Self::ChangeRight),
+            'S' => Some(Self::ChangeLine),
+            'Y' => Some(Self::YankToLineEnd),
+            _ => None,
+        }
     }
 
     /// The `<operator> <target>` it stands for.
@@ -222,21 +251,18 @@ impl Shorthand {
 }
 
 /// Puts back what was last cut or yanked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PasteKeys {
     /// `p`
     After,
 }
 
 impl PasteKeys {
-    fn key(self) -> char {
-        match self {
-            Self::After => 'p',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|paste| paste.key() == key)
+        match key {
+            'p' => Some(Self::After),
+            _ => None,
+        }
     }
 }
 
@@ -247,6 +273,32 @@ pub(super) struct Paste {
     pub(super) keys: PasteKeys,
 }
 
+/// Steps through the buffer's undo history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HistoryKeys {
+    /// `u`
+    Undo,
+    /// `ctrl-r`
+    Redo,
+}
+
+impl HistoryKeys {
+    fn from_key(key: char) -> Option<Self> {
+        match key {
+            'u' => Some(Self::Undo),
+            CTRL_R => Some(Self::Redo),
+            _ => None,
+        }
+    }
+}
+
+/// `[<count>] (u | <ctrl-r>)`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct History {
+    pub(super) count: Option<Count>,
+    pub(super) keys: HistoryKeys,
+}
+
 /// `[<count>] <motion-keys>`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Motion {
@@ -254,27 +306,18 @@ pub(super) struct Motion {
     pub(super) keys: MotionKeys,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, EnumIter)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TextObjectKeys {
     /// `p`
     Paragraph,
-    /// `'`
-    SingleQuotes,
-    /// `"`
-    DoubleQuotes,
 }
 
 impl TextObjectKeys {
-    fn key(self) -> char {
-        match self {
-            Self::Paragraph => 'p',
-            Self::SingleQuotes => '\'',
-            Self::DoubleQuotes => '"',
-        }
-    }
-
     fn from_key(key: char) -> Option<Self> {
-        Self::iter().find(|object| object.key() == key)
+        match key {
+            'p' => Some(Self::Paragraph),
+            _ => None,
+        }
     }
 }
 
@@ -312,6 +355,8 @@ pub(super) enum Command {
     ModeChange(ModeChange),
     /// `<paste>`
     Paste(Paste),
+    /// `<history>`
+    History(History),
     /// `[<count>] <operator> <motion | text-object | operator>`
     Operate(Operate),
 }
@@ -364,105 +409,42 @@ fn count(keys: &str) -> (Option<Count>, &str) {
     }
 }
 
-/// `d | y | c`
-fn operator(keys: &str) -> Result<(Operator, &str), Stop> {
+/// A rule of one key, which `from_key` names.
+fn one<T>(keys: &str, from_key: fn(char) -> Option<T>) -> Result<(T, &str), Stop> {
     let mut chars = keys.chars();
-    let operator = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match Operator::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(operator) => operator,
-        },
-    };
-    Ok((operator, chars.as_str()))
-}
-
-/// `modifier := a | i`
-fn modifier(keys: &str) -> Result<(Modifier, &str), Stop> {
-    let mut chars = keys.chars();
-    let modifier = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match Modifier::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(modifier) => modifier,
-        },
-    };
-    Ok((modifier, chars.as_str()))
-}
-
-/// `mode-change := i | v`
-fn mode_change(keys: &str) -> Result<(ModeChange, &str), Stop> {
-    let mut chars = keys.chars();
-    let change = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match ModeChange::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(change) => change,
-        },
-    };
-    Ok((change, chars.as_str()))
-}
-
-/// `shorthand := x | X | D | C | s | S | Y`
-fn shorthand(keys: &str) -> Result<(Shorthand, &str), Stop> {
-    let mut chars = keys.chars();
-    let shorthand = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match Shorthand::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(shorthand) => shorthand,
-        },
-    };
-    Ok((shorthand, chars.as_str()))
-}
-
-/// `<paste-keys>`
-fn paste_keys(keys: &str) -> Result<(PasteKeys, &str), Stop> {
-    let mut chars = keys.chars();
-    let paste_keys = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match PasteKeys::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(paste_keys) => paste_keys,
-        },
-    };
-    Ok((paste_keys, chars.as_str()))
+    let key = chars.next().ok_or(Stop::Pending)?;
+    let found = from_key(key).ok_or(Stop::Invalid)?;
+    Ok((found, chars.as_str()))
 }
 
 /// `motion := [<count>] <motion-keys>`
 fn motion(keys: &str) -> Result<(Motion, &str), Stop> {
     let (count, rest) = count(keys);
-    for keys in MotionKeys::iter() {
-        if let Some(rest) = rest.strip_prefix(keys.keys()) {
-            return Ok((Motion { count, keys }, rest));
+    // <find-keys> <char>: any character at all follows, so no table holds it.
+    let mut chars = rest.chars();
+    if let Some(kind) = chars.next().and_then(FindKind::from_key) {
+        let target = chars.next().ok_or(Stop::Pending)?;
+        let keys = MotionKeys::Find(Find { kind, target });
+        return Ok((Motion { count, keys }, chars.as_str()));
+    }
+    for (motion_keys, found) in MOTIONS {
+        if let Some(rest) = rest.strip_prefix(motion_keys) {
+            return Ok((Motion { count, keys: found }, rest));
         }
     }
     // What was typed is the start of some motion's keys, such as `g` of `gg`.
-    if MotionKeys::iter().any(|keys| keys.keys().starts_with(rest)) {
+    if MOTIONS.iter().any(|(keys, _)| keys.starts_with(rest)) {
         Err(Stop::Pending)
     } else {
         Err(Stop::Invalid)
     }
 }
 
-/// `<text-object-keys>`
-fn text_object_keys(keys: &str) -> Result<(TextObjectKeys, &str), Stop> {
-    let mut chars = keys.chars();
-    let object_keys = match chars.next() {
-        None => return Err(Stop::Pending),
-        Some(key) => match TextObjectKeys::from_key(key) {
-            None => return Err(Stop::Invalid),
-            Some(object_keys) => object_keys,
-        },
-    };
-    Ok((object_keys, chars.as_str()))
-}
-
 /// `text-object := [<count>] <modifier> <text-object-keys>`
 fn text_object(keys: &str) -> Result<(TextObject, &str), Stop> {
     let (count, rest) = count(keys);
-    let (modifier, rest) = modifier(rest)?;
-    let (object_keys, rest) = text_object_keys(rest)?;
+    let (modifier, rest) = one(rest, Modifier::from_key)?;
+    let (object_keys, rest) = one(rest, TextObjectKeys::from_key)?;
     Ok((
         TextObject {
             count,
@@ -483,10 +465,8 @@ fn none_matched<const N: usize>(stops: [Stop; N]) -> Stop {
     }
 }
 
-/// `command := <motion> | <mode-change> | [<count>] <shorthand> | <paste> | [<count>] <operator> (<motion> | <text-object> | <operator>)`
-///
-/// Each alternative is tried in turn and the first to match returns, so the
-/// ones after it are never read.
+/// `command`, each alternative tried in turn: the first to match returns, so
+/// the ones after it are never read.
 fn command(keys: &str) -> Result<(Command, &str), Stop> {
     // <motion>
     let not_motion = match motion(keys) {
@@ -495,7 +475,7 @@ fn command(keys: &str) -> Result<(Command, &str), Stop> {
     };
 
     // | <mode-change>
-    let not_mode_change = match mode_change(keys) {
+    let not_mode_change = match one(keys, ModeChange::from_key) {
         Ok((change, rest)) => return Ok((Command::ModeChange(change), rest)),
         Err(stop) => stop,
     };
@@ -504,7 +484,7 @@ fn command(keys: &str) -> Result<(Command, &str), Stop> {
     let (count, rest) = count(keys);
 
     // | [<count>] <shorthand>
-    let not_shorthand = match shorthand(rest) {
+    let not_shorthand = match one(rest, Shorthand::from_key) {
         Ok((shorthand, rest)) => {
             let (operator, target) = shorthand.expand();
             return Ok((
@@ -520,13 +500,19 @@ fn command(keys: &str) -> Result<(Command, &str), Stop> {
     };
 
     // | <paste>
-    let not_paste = match paste_keys(rest) {
+    let not_paste = match one(rest, PasteKeys::from_key) {
         Ok((keys, rest)) => return Ok((Command::Paste(Paste { count, keys }), rest)),
         Err(stop) => stop,
     };
 
+    // | <history>
+    let not_history = match one(rest, HistoryKeys::from_key) {
+        Ok((keys, rest)) => return Ok((Command::History(History { count, keys }), rest)),
+        Err(stop) => stop,
+    };
+
     // | [<count>] <operator> (<motion> | <text-object> | <operator>)
-    let (first, rest) = match operator(rest) {
+    let (first, rest) = match one(rest, Operator::from_key) {
         Ok(found) => found,
         Err(not_operator) => {
             return Err(none_matched([
@@ -534,6 +520,7 @@ fn command(keys: &str) -> Result<(Command, &str), Stop> {
                 not_mode_change,
                 not_shorthand,
                 not_paste,
+                not_history,
                 not_operator,
             ]));
         }
@@ -554,7 +541,7 @@ fn command(keys: &str) -> Result<(Command, &str), Stop> {
         Err(stop) => stop,
     };
     // The second operator must be the first again.
-    match operator(rest) {
+    match one(rest, Operator::from_key) {
         Ok((second, rest)) if second == first => Ok((operate(Target::Line), rest)),
         Ok(_) => Err(none_matched([not_motion, not_object])),
         Err(not_operator) => Err(none_matched([not_motion, not_object, not_operator])),
@@ -579,7 +566,7 @@ fn visual(keys: &str) -> Result<(Visual, &str), Stop> {
         Ok((selection, rest)) => return Ok((Visual::Select(selection), rest)),
         Err(stop) => stop,
     };
-    match operator(keys) {
+    match one(keys, Operator::from_key) {
         Ok((operator, rest)) => Ok((Visual::Operate(operator), rest)),
         Err(not_operator) => Err(none_matched([not_selection, not_operator])),
     }
@@ -608,14 +595,108 @@ pub(super) fn parse_visual(keys: &str) -> Parse<Visual> {
 mod tests {
     use super::*;
 
+    fn motion(count: Option<u32>, keys: MotionKeys) -> Motion {
+        Motion {
+            count: count.map(Count),
+            keys,
+        }
+    }
+
+    #[test]
+    fn every_command_a_key_starts_parses_without_panicking() {
+        // Every printable ASCII key and the pairs they start, so a variant
+        // added to the grammar but not to the parser is found here and not
+        // by a keystroke in the app.
+        for first in ' '..='~' {
+            let _ = parse(&first.to_string());
+            let _ = parse_visual(&first.to_string());
+            for second in ' '..='~' {
+                let _ = parse(&format!("{first}{second}"));
+                let _ = parse_visual(&format!("{first}{second}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_command_is_whole_waiting_or_dropped() {
+        assert_eq!(
+            parse("3j"),
+            Parse::Complete(Command::Motion(motion(Some(3), MotionKeys::Down)))
+        );
+        assert_eq!(
+            parse("0"),
+            Parse::Complete(Command::Motion(motion(None, MotionKeys::LineStart)))
+        );
+        assert_eq!(
+            parse("i"),
+            Parse::Complete(Command::ModeChange(ModeChange::Insert))
+        );
+        assert_eq!(
+            parse("2dd"),
+            Parse::Complete(Command::Operate(Operate {
+                count: Some(Count(2)),
+                operator: Operator::Delete,
+                target: Target::Line,
+            }))
+        );
+        assert_eq!(
+            parse("x"),
+            Parse::Complete(Command::Operate(Operate {
+                count: None,
+                operator: Operator::Delete,
+                target: Target::Motion(motion(None, MotionKeys::Right)),
+            }))
+        );
+        assert_eq!(
+            parse("u"),
+            Parse::Complete(Command::History(History {
+                count: None,
+                keys: HistoryKeys::Undo,
+            }))
+        );
+        assert_eq!(
+            parse(&format!("2{CTRL_R}")),
+            Parse::Complete(Command::History(History {
+                count: Some(Count(2)),
+                keys: HistoryKeys::Redo,
+            }))
+        );
+        assert_eq!(
+            parse("2dt,"),
+            Parse::Complete(Command::Operate(Operate {
+                count: Some(Count(2)),
+                operator: Operator::Delete,
+                target: Target::Motion(motion(
+                    None,
+                    MotionKeys::Find(Find {
+                        kind: FindKind::Till,
+                        target: ',',
+                    })
+                )),
+            }))
+        );
+        assert_eq!(
+            parse("gE"),
+            Parse::Complete(Command::Motion(motion(
+                None,
+                MotionKeys::PreviousWordEnd(Word::Big)
+            )))
+        );
+        assert_eq!(parse("f"), Parse::More);
+        assert_eq!(parse("d"), Parse::More);
+        assert_eq!(parse("g"), Parse::More);
+        assert_eq!(parse("dy"), Parse::Invalid);
+        assert_eq!(parse("q"), Parse::Invalid);
+    }
+
     #[test]
     fn visual_is_a_selection_or_an_operator() {
         assert_eq!(
             parse_visual("3w"),
-            Parse::Complete(Visual::Select(VisualSelection::Motion(Motion {
-                count: Some(Count(3)),
-                keys: MotionKeys::NextWord,
-            })))
+            Parse::Complete(Visual::Select(VisualSelection::Motion(motion(
+                Some(3),
+                MotionKeys::NextWordStart(Word::Small)
+            ))))
         );
         assert_eq!(
             parse_visual("ip"),

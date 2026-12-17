@@ -318,7 +318,6 @@ fn render_editor_surface(
         .capture_action(copy_editor_selection::<input::Cut>(editor))
         .key_context("Editor")
         .on_action(cx.listener(vim::escape))
-        .capture_key_down(cx.listener(vim::key_down))
         .flex_1()
         .min_h_0()
         .bg(t.panel_glass())
@@ -485,12 +484,18 @@ fn render_query_surface(
         )),
         &tab.editor,
         editor_font_size,
-        vim_mode && tab.vim != vim::Mode::Insert,
+        vim_mode && tab.vim == vim::Mode::Normal,
         &tab.query,
         tab.file
             .as_ref()
             .and_then(|file| render_file_banner(tab.id, file, cx)),
-        render_query_toolbar(&profile.session, profile.config.target(), custom_limit, vim_mode, cx),
+        render_query_toolbar(
+            &profile.session,
+            profile.config.target(),
+            custom_limit,
+            vim_mode,
+            cx,
+        ),
         bottom,
         cx,
     )
@@ -4521,7 +4526,7 @@ fn render_query_toolbar(
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(match tab.vim {
                 vim::Mode::Normal => t.accent,
-                vim::Mode::Visual => t.syntax_keyword,
+                vim::Mode::Visual { .. } => t.syntax_keyword,
                 vim::Mode::Insert => t.text_faint,
             })
             .child(tab.vim.label())

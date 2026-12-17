@@ -27,6 +27,7 @@ use crate::{
     },
     store,
     theme::{self, Fonts},
+    vim,
 };
 
 /// What `main` sets up before the window opens, minus the menu bar and the
@@ -810,6 +811,106 @@ fn a_prompt_dismissed_from_the_keyboard_hands_it_back_to_the_editor(cx: &mut Tes
             settle(cx);
             assert_eq!(buffer(&workspace, cx), format!("{before}{typed}"));
         }
+
+        quit(workspace, cx);
+    });
+}
+
+/// Vim's Normal takes the buffer's keys ahead of the keymap: `enter`,
+/// `backspace` and `tab` neither type nor edit, a command edits, `u` and
+/// `ctrl-r` walk its history, and the app's own chords still run.
+#[gpui::test]
+fn vim_normal_mode_edits_from_the_keyboard_and_leaves_the_apps_chords_alone(
+    cx: &mut TestAppContext,
+) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite(cx);
+        workspace.update(cx, |workspace, cx| workspace.set_vim_mode(true, cx));
+        cx.simulate_input("select 1\nselect 2");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        let mode = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            query_tab(workspace, cx, |tab, _, _| tab.vim)
+        };
+        assert_eq!(mode(&workspace, cx), vim::Mode::Normal);
+
+        cx.simulate_keystrokes("enter backspace tab");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "select 1\nselect 2");
+
+        cx.simulate_keystrokes("g g d d");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "select 2");
+        cx.simulate_keystrokes("u");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "select 1\nselect 2");
+        cx.simulate_keystrokes("ctrl-r");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "select 2");
+
+        cx.simulate_keystrokes("secondary-enter");
+        settle(cx);
+        query_tab(&workspace, cx, |tab, _, _| {
+            assert!(
+                matches!(tab.query, QueryState::Complete { .. }),
+                "the run chord did not reach the workspace from Normal"
+            );
+        });
+
+        cx.simulate_keystrokes("0 i");
+        settle(cx);
+        assert_eq!(mode(&workspace, cx), vim::Mode::Insert);
+        assert!(editor_has_keyboard(&workspace, cx));
+        cx.simulate_input("x");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "xselect 2");
+
+        quit(workspace, cx);
+    });
+}
+
+/// Word motions land where Vim's do through the real keymap, and Visual takes
+/// both its ends in whichever way it grows.
+#[gpui::test]
+fn vim_motions_land_on_characters_and_visual_takes_both_ends(cx: &mut TestAppContext) {
+    store::tests::with_home(|| {
+        let (workspace, cx) = launch_on_sqlite(cx);
+        workspace.update(cx, |workspace, cx| workspace.set_vim_mode(true, cx));
+        cx.simulate_input("select id, name from t");
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        let cursor = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
+            query_tab(workspace, cx, |tab, _, cx| tab.editor.read(cx).cursor())
+        };
+        // Escape steps back onto the last character typed.
+        assert_eq!(cursor(&workspace, cx), 21);
+        for (keys, lands) in [
+            ("0 w", 7),
+            ("w", 9),
+            ("W", 11),
+            ("e", 14),
+            ("b", 11),
+            ("B", 7),
+            ("E", 9),
+            ("g e", 8),
+            ("f space", 10),
+            ("; ;", 20),
+            ("0 $", 21),
+        ] {
+            cx.simulate_keystrokes(keys);
+            settle(cx);
+            assert_eq!(cursor(&workspace, cx), lands, "after {keys}");
+        }
+
+        cx.simulate_keystrokes("v B d");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), "select id, name ");
+        cx.simulate_keystrokes("0 v e d");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), " id, name ");
+        cx.simulate_keystrokes("w c w x escape");
+        settle(cx);
+        assert_eq!(buffer(&workspace, cx), " x, name ");
 
         quit(workspace, cx);
     });
@@ -17481,7 +17582,7 @@ fn the_every_connection_switch_flips_the_sidebar_and_persists(cx: &mut TestAppCo
         let (workspace, cx) = zoo_and_a(cx, "");
         // Tall enough to draw the General tab's rows, which are drawn only
         // while in view.
-        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(2000.)));
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(2400.)));
         workspace.update_in(cx, |workspace, window, cx| {
             workspace.show_settings(window, cx)
         });
